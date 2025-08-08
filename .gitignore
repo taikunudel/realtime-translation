@@ -1,0 +1,5 @@
+.DS_Store
+realtimesst.log
+openai_config.txt
+recordings/
+*.log
