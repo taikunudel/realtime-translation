@@ -60,8 +60,9 @@ context_update_interval_sec = float(os.getenv("CONTEXT_UPDATE_INTERVAL_SEC", "30
 context_history_size = int(os.getenv("CONTEXT_HISTORY_SIZE", "10"))
 _next_context_update_ts = 0.0
 
-# API logging
-api_log_enabled = os.getenv("API_LOG", "1") != "0"
+# API logging (disabled by default)
+api_log_enabled = os.getenv("API_LOG", "0") != "0"
+api_log_chunks = os.getenv("API_LOG_CHUNKS", "0") != "0"  # per-chunk streaming logs
 api_log_file = None
 
 def init_api_logger():
@@ -224,7 +225,8 @@ def process_final_text(text):
                     content = chunk.choices[0].delta.content
                     translation += content
                     chunk_count += 1
-                    log_api(f"OPENAI stream delta | bytes={len(content.encode('utf-8'))}")
+                    if api_log_chunks:
+                        log_api(f"OPENAI stream delta | bytes={len(content.encode('utf-8'))}")
             log_api(f"OPENAI chat.completions.create end | chunks={chunk_count} total_chars={len(translation)}")
             
             translation_clean = normalize_single_line(translation)
@@ -319,8 +321,9 @@ def maybe_update_context():
     if summary:
         context_summary = normalize_single_line(summary)
         _next_context_update_ts = now + context_update_interval_sec
-        # Show updated context on a new line and reset color to avoid cyan bleed
-        print(f"\n{ANSI_RESET}Context: {context_summary}")
+        # Show updated context on a new line only if explicitly enabled
+        if os.getenv("CONTEXT_SHOW", "0") != "0":
+            print(f"\n{ANSI_RESET}Context: {context_summary}")
 
 if __name__ == "__main__":
     # Set up signal handler for Ctrl+C
