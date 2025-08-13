@@ -64,18 +64,24 @@ _next_context_update_ts = 0.0
 api_log_enabled = os.getenv("API_LOG", "0") != "0"
 api_log_chunks = os.getenv("API_LOG_CHUNKS", "0") != "0"  # per-chunk streaming logs
 api_log_file = None
+api_log_file_current = None
 
 def init_api_logger():
-    global api_log_file
+    global api_log_file, api_log_file_current
     if not api_log_enabled:
         return
     try:
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         api_log_file = os.path.join(recordings_folder, f"api_calls_{ts}.log")
+        api_log_file_current = os.path.join(recordings_folder, "api_calls_current.log")
         with open(api_log_file, 'w', encoding='utf-8') as f:
             f.write(f"API Call Log - Session started {datetime.now().isoformat()}\n")
+        # Truncate current log for this session
+        with open(api_log_file_current, 'w', encoding='utf-8') as f:
+            f.write(f"API Call Log (current) - Session started {datetime.now().isoformat()}\n")
     except Exception:
         api_log_file = None
+        api_log_file_current = None
 
 def log_api(message: str):
     if not api_log_enabled:
@@ -89,6 +95,9 @@ def log_api(message: str):
     try:
         if api_log_file:
             with open(api_log_file, 'a', encoding='utf-8') as f:
+                f.write(line + "\n")
+        if api_log_file_current:
+            with open(api_log_file_current, 'a', encoding='utf-8') as f:
                 f.write(line + "\n")
     except Exception:
         pass
