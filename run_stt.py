@@ -1,4 +1,6 @@
 import os
+import re
+import warnings
 import signal
 import sys
 import threading
@@ -34,12 +36,31 @@ if api_key:
 else:
     client = None
 
+# Suppress noisy RuntimeWarnings from faster_whisper during silence/initialization
+warnings.filterwarnings(
+    "ignore",
+    category=RuntimeWarning,
+    module=r".*faster_whisper\.feature_extractor"
+)
+
 # Global variables for recording management
 recorder = None
 recordings_folder = "recordings"
 transcription_history = []
 blink_running = True
 last_output_type = None  # Track if last output was english or chinese
+ANSI_CYAN = "\033[96m"
+ANSI_RESET = "\033[0m"
+
+def normalize_single_line(text: str) -> str:
+    """Collapse all newlines and excessive whitespace into single spaces."""
+    if not text:
+        return ""
+    # Replace any CR/LF combinations with a single space
+    text = re.sub(r"[\r\n]+", " ", text)
+    # Collapse multiple spaces/tabs into a single space
+    text = re.sub(r"\s+", " ", text)
+    return text.strip()
 
 def create_recordings_folder():
     """Create the recordings folder if it doesn't exist"""
@@ -66,9 +87,9 @@ def save_transcription_history():
             
             for i, entry in enumerate(transcription_history, 1):
                 f.write(f"Entry {i}:\n")
-                f.write(f"\n🎤: {entry['original']}\n")
-                f.write(f"\n🇨🇳 : {entry['chinese']}\n")
-                f# .write("-" * 50 + "\n\n")
+                f.write(f"\nEN: {entry['original']}\n")
+                f.write(f"\nZH: {entry['chinese']}\n")
+                # f.write("-" * 50 + "\n\n")
         
         print(f"💾 Transcription history saved to: {filepath}")
         print(f"📊 Total entries saved: {len(transcription_history)}")
@@ -115,11 +136,12 @@ def process_final_text(text):
     if text.strip():  # Only process non-empty text
         # Check if this is consecutive English text
         if last_output_type == "english":
-            # Append to the same line
+            # Append to the same line (color already active from previous English print)
             print(" " + text, end="", flush=True)
         else:
             # Start a new line
-            print(f"🎤: {text}", end="", flush=True)
+            # Enable cyan color for English output
+            print(f"{ANSI_CYAN}{text}", end="", flush=True)
         
         last_output_type = "english"
         
@@ -142,28 +164,31 @@ def process_final_text(text):
                     content = chunk.choices[0].delta.content
                     translation += content
             
+            translation_clean = normalize_single_line(translation)
             # Check if this is consecutive Chinese text
             if last_output_type == "chinese":
                 # Append to the same line
-                print(" " + translation)
+                print(" " + translation_clean)
             else:
                 # Start a new line
-                print(f"\n🇨🇳 : {translation}")
+                # Reset color before Chinese output and print without emoji
+                print(f"\n{ANSI_RESET}{translation_clean}")
             
             last_output_type = "chinese"
             
         except Exception as e:
             translation = f"[Translation failed: {e}]"
+            translation_clean = normalize_single_line(translation)
             if last_output_type == "chinese":
-                print(" " + translation)
+                print(" " + translation_clean)
             else:
-                print(f"\n🇨🇳 : {translation}")
+                print(f"\n{ANSI_RESET}{translation_clean}")
             last_output_type = "chinese"
         
         # Store in history for saving later
         transcription_history.append({
             'original': text,
-            'chinese': translation
+            'chinese': normalize_single_line(translation)
         })
 
 if __name__ == "__main__":
@@ -184,9 +209,9 @@ if __name__ == "__main__":
     # Create recordings folder
     create_recordings_folder()
     
-    print("🚀 Real-time Speech-to-Text with Chinese Translation")
-    print("Wait until it says 'speak now'")
-    print("💡 Press Ctrl+C to save recordings and exit")
+    print("Real-time Speech-to-Text with Chinese Translation")
+    print("Start speaking when you're ready")
+    print("Press Ctrl+C to save recordings and exit")
     # print("=" * 50)
     
     # Start blinking icon thread
@@ -203,6 +228,7 @@ if __name__ == "__main__":
         silero_use_onnx=True,
         silero_deactivity_detection=True,
         spinner=False,
+        compute_type="int8",
         enable_realtime_transcription=False,  
         post_speech_silence_duration=0.15
     )
