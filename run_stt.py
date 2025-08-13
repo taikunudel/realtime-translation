@@ -52,6 +52,14 @@ last_output_type = None  # Track if last output was english or chinese
 ANSI_CYAN = "\033[96m"
 ANSI_RESET = "\033[0m"
 
+# Context-aware translation configuration/state
+context_summary = ""
+context_model = os.getenv("CONTEXT_MODEL", "gpt-5-nano-2025-08-07")
+context_enabled = os.getenv("CONTEXT_ENABLE", "1") != "0"
+context_update_interval_sec = float(os.getenv("CONTEXT_UPDATE_INTERVAL_SEC", "30"))
+context_history_size = int(os.getenv("CONTEXT_HISTORY_SIZE", "10"))
+_next_context_update_ts = 0.0
+
 def normalize_single_line(text: str) -> str:
     """Collapse all newlines and excessive whitespace into single spaces."""
     if not text:
@@ -149,10 +157,21 @@ def process_final_text(text):
         translation = ""
         
         try:
+            # Build dynamic translator instruction with context, if available
+            base_instruction = (
+                "You are a translator. Translate the following text to Chinese (Simplified). "
+                "Only provide the translation, no explanations."
+            )
+            if context_enabled and context_summary:
+                base_instruction += (
+                    f" Context: {context_summary}. Use domain-appropriate terminology; "
+                    "preserve well-known technical terms in English if customary."
+                )
+
             stream = client.chat.completions.create(
                 model="gpt-5-nano-2025-08-07",
                 messages=[
-                    {"role": "system", "content": "You are a translator. Translate the following text to Chinese (Simplified). Only provide the translation, no explanations."},
+                    {"role": "system", "content": base_instruction},
                     {"role": "user", "content": text}
                 ],
                 stream=True,
@@ -190,6 +209,67 @@ def process_final_text(text):
             'original': text,
             'chinese': normalize_single_line(translation)
         })
+
+        # Update situation context periodically
+        try:
+            maybe_update_context()
+        except Exception as _e:
+            pass
+
+
+def build_context_input() -> str:
+    """Build a compact input from recent history for the context model."""
+    if not transcription_history:
+        return ""
+    recent = transcription_history[-context_history_size:]
+    lines = []
+    for item in recent:
+        en = normalize_single_line(item.get('original', ''))
+        zh = normalize_single_line(item.get('chinese', ''))
+        if en:
+            lines.append(f"EN: {en}")
+        if zh:
+            lines.append(f"ZH: {zh}")
+    return "\n".join(lines)
+
+
+def maybe_update_context():
+    """Summarize recent conversation into a one-line context and cache it."""
+    global context_summary, _next_context_update_ts
+    if not context_enabled or client is None:
+        return
+    now = time.time()
+    if now < _next_context_update_ts:
+        return
+    if len(transcription_history) < 2:
+        return
+
+    convo = build_context_input()
+    if not convo:
+        return
+
+    sys_prompt = (
+        "You are a domain and intent classifier. Given bilingual conversation snippets (EN and ZH), "
+        "return ONE short sentence that describes the user's current topic/domain, intent, and relevant context. "
+        "Examples: 'User is discussing computer science using Python for data analysis', "
+        "'Casual conversation about travel planning to Japan', 'Customer support about account billing issues'. "
+        "Do not include extra commentary."
+    )
+
+    resp = client.chat.completions.create(
+        model=context_model,
+        messages=[
+            {"role": "system", "content": sys_prompt},
+            {"role": "user", "content": convo}
+        ],
+        stream=False,
+    )
+    summary = resp.choices[0].message.content.strip() if resp and resp.choices else ""
+    if summary:
+        context_summary = normalize_single_line(summary)
+        _next_context_update_ts = now + context_update_interval_sec
+        # Show updated context on a new line and reset color to avoid cyan bleed
+        print(f"\n{ANSI_RESET}Context: {context_summary}")
 
 if __name__ == "__main__":
     # Set up signal handler for Ctrl+C
