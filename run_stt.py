@@ -104,6 +104,24 @@ def log_api(message: str):
     except Exception:
         pass
 
+def log_api_raw(text: str):
+    """Append raw text to API log files without timestamp (file-only)."""
+    if not api_log_enabled:
+        return
+    try:
+        if api_log_file:
+            with open(api_log_file, 'a', encoding='utf-8') as f:
+                f.write(text)
+                if not text.endswith("\n"):
+                    f.write("\n")
+        if api_log_file_current:
+            with open(api_log_file_current, 'a', encoding='utf-8') as f:
+                f.write(text)
+                if not text.endswith("\n"):
+                    f.write("\n")
+    except Exception:
+        pass
+
 def normalize_single_line(text: str) -> str:
     """Collapse all newlines and excessive whitespace into single spaces."""
     if not text:
@@ -220,6 +238,10 @@ def process_final_text(text):
                 f"OPENAI chat.completions.create start | model=gpt-5-nano-2025-08-07 stream=True "
                 f"sys_len={len(base_instruction)} user_len={len(text)}"
             )
+            # Log full prompt content
+            log_api_raw("--- TRANSLATE REQUEST ---")
+            log_api_raw(f"SYSTEM:\n{base_instruction}")
+            log_api_raw(f"USER:\n{text}")
             stream = client.chat.completions.create(
                 model="gpt-5-nano-2025-08-07",
                 messages=[
@@ -239,8 +261,13 @@ def process_final_text(text):
                     if api_log_chunks:
                         log_api(f"OPENAI stream delta | bytes={len(content.encode('utf-8'))}")
             log_api(f"OPENAI chat.completions.create end | chunks={chunk_count} total_chars={len(translation)}")
+            # Log full result content
+            log_api_raw("TRANSLATE RAW OUTPUT:")
+            log_api_raw(translation)
             
             translation_clean = normalize_single_line(translation)
+            log_api_raw("TRANSLATE CLEAN OUTPUT:")
+            log_api_raw(translation_clean)
             # Check if this is consecutive Chinese text
             if last_output_type == "chinese":
                 # Append to the same line
@@ -256,6 +283,8 @@ def process_final_text(text):
             log_api(f"OPENAI chat.completions.create error | {type(e).__name__}: {e}")
             translation = f"[Translation failed: {e}]"
             translation_clean = normalize_single_line(translation)
+            log_api_raw("TRANSLATE ERROR OUTPUT:")
+            log_api_raw(translation)
             if last_output_type == "chinese":
                 print(" " + translation_clean)
             else:
@@ -294,16 +323,24 @@ def build_context_input() -> str:
 def maybe_update_context():
     """Summarize recent conversation into a one-line context and cache it."""
     global context_summary, _next_context_update_ts
-    if not context_enabled or client is None:
+    if not context_enabled:
+        log_api("CONTEXT: skip (disabled)")
+        return
+    if client is None:
+        log_api("CONTEXT: skip (client not initialized)")
         return
     now = time.time()
     if now < _next_context_update_ts:
+        remaining = int(_next_context_update_ts - now)
+        log_api(f"CONTEXT: skip (interval not elapsed, {remaining}s left)")
         return
     if len(transcription_history) < 2:
+        log_api("CONTEXT: skip (insufficient history)")
         return
 
     convo = build_context_input()
     if not convo:
+        log_api("CONTEXT: skip (empty convo)")
         return
 
     sys_prompt = (
@@ -314,6 +351,10 @@ def maybe_update_context():
         "Do not include extra commentary."
     )
 
+    # Log full context prompt and input
+    log_api_raw("--- CONTEXT REQUEST ---")
+    log_api_raw(f"SYSTEM:\n{sys_prompt}")
+    log_api_raw(f"INPUT:\n{convo}")
     log_api(
         f"OPENAI chat.completions.create start | context model={context_model} stream=False input_chars={len(convo)}"
     )
@@ -329,6 +370,8 @@ def maybe_update_context():
     log_api(
         f"OPENAI chat.completions.create end | context summary_chars={len(summary)}"
     )
+    log_api_raw("CONTEXT SUMMARY:")
+    log_api_raw(summary)
     if summary:
         context_summary = normalize_single_line(summary)
         _next_context_update_ts = now + context_update_interval_sec
@@ -354,6 +397,9 @@ if __name__ == "__main__":
     # Create recordings folder
     create_recordings_folder()
     init_api_logger()
+    
+    # Test log entry to verify logging is working
+    log_api("STT program started - logging initialized")
     
     print("Real-time Speech-to-Text with Chinese Translation")
     print("Start speaking when you're ready")
