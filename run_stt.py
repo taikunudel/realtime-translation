@@ -60,8 +60,8 @@ context_update_interval_sec = float(os.getenv("CONTEXT_UPDATE_INTERVAL_SEC", "30
 context_history_size = int(os.getenv("CONTEXT_HISTORY_SIZE", "10"))
 _next_context_update_ts = 0.0
 
-# API logging (disabled by default)
-api_log_enabled = os.getenv("API_LOG", "0") != "0"
+# API logging (enabled by default)
+api_log_enabled = os.getenv("API_LOG", "1") != "0"
 api_log_chunks = os.getenv("API_LOG_CHUNKS", "0") != "0"  # per-chunk streaming logs
 api_log_stderr = os.getenv("API_LOG_STDERR", "0") != "0"  # print logs to stderr
 api_log_file = None
