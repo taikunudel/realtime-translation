@@ -122,6 +122,65 @@ def log_api_raw(text: str):
     except Exception:
         pass
 
+def call_openai_chat_once(system_prompt: str, user_content: str, model: str, stream: bool = False) -> str:
+    """Call OpenAI chat.completions once, then log full request/response.
+
+    Returns the full response content (aggregated if streaming).
+    """
+    if client is None:
+        raise RuntimeError("OpenAI client not initialized")
+
+    content_out = ""
+    error_text = None
+    try:
+        if stream:
+            response_stream = client.chat.completions.create(
+                model=model,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_content},
+                ],
+                stream=True,
+            )
+            for chunk in response_stream:
+                if chunk.choices and chunk.choices[0].delta and chunk.choices[0].delta.content:
+                    content_out += chunk.choices[0].delta.content
+        else:
+            resp = client.chat.completions.create(
+                model=model,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_content},
+                ],
+                stream=False,
+            )
+            if resp and resp.choices and resp.choices[0].message and resp.choices[0].message.content:
+                content_out = resp.choices[0].message.content
+            else:
+                content_out = ""
+    except Exception as e:
+        error_text = f"{type(e).__name__}: {e}"
+        raise
+    finally:
+        # Log after the API call completes (or fails)
+        log_api_raw("--- REQUEST ---")
+        log_api_raw(f"SYSTEM:\n{system_prompt}")
+        log_api_raw(f"USER:\n{user_content}")
+        if error_text is None:
+            log_api_raw("RESPONSE:")
+            log_api_raw(content_out)
+            log_api(
+                f"OPENAI chat.completions.create done | model={model} stream={stream} resp_chars={len(content_out)}"
+            )
+        else:
+            log_api_raw("RESPONSE ERROR:")
+            log_api_raw(error_text)
+            log_api(
+                f"OPENAI chat.completions.create error | model={model} stream={stream} {error_text}"
+            )
+
+    return content_out
+
 def normalize_single_line(text: str) -> str:
     """Collapse all newlines and excessive whitespace into single spaces."""
     if not text:
@@ -234,36 +293,13 @@ def process_final_text(text):
             if client is None:
                 raise RuntimeError("OpenAI client not initialized")
 
-            log_api(
-                f"OPENAI chat.completions.create start | model=gpt-5-nano-2025-08-07 stream=True "
-                f"sys_len={len(base_instruction)} user_len={len(text)}"
-            )
-            # Log full prompt content
-            log_api_raw("--- TRANSLATE REQUEST ---")
-            log_api_raw(f"SYSTEM:\n{base_instruction}")
-            log_api_raw(f"USER:\n{text}")
-            stream = client.chat.completions.create(
+            # Use the simple wrapper to call and log
+            translation = call_openai_chat_once(
+                system_prompt=base_instruction,
+                user_content=text,
                 model="gpt-5-nano-2025-08-07",
-                messages=[
-                    {"role": "system", "content": base_instruction},
-                    {"role": "user", "content": text}
-                ],
                 stream=True,
             )
-            
-            # Collect translation
-            chunk_count = 0
-            for chunk in stream:
-                if chunk.choices[0].delta.content:
-                    content = chunk.choices[0].delta.content
-                    translation += content
-                    chunk_count += 1
-                    if api_log_chunks:
-                        log_api(f"OPENAI stream delta | bytes={len(content.encode('utf-8'))}")
-            log_api(f"OPENAI chat.completions.create end | chunks={chunk_count} total_chars={len(translation)}")
-            # Log full result content
-            log_api_raw("TRANSLATE RAW OUTPUT:")
-            log_api_raw(translation)
             
             translation_clean = normalize_single_line(translation)
             log_api_raw("TRANSLATE CLEAN OUTPUT:")
@@ -358,18 +394,12 @@ def maybe_update_context():
     log_api(
         f"OPENAI chat.completions.create start | context model={context_model} stream=False input_chars={len(convo)}"
     )
-    resp = client.chat.completions.create(
+    summary = call_openai_chat_once(
+        system_prompt=sys_prompt,
+        user_content=convo,
         model=context_model,
-        messages=[
-            {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": convo}
-        ],
         stream=False,
-    )
-    summary = resp.choices[0].message.content.strip() if resp and resp.choices else ""
-    log_api(
-        f"OPENAI chat.completions.create end | context summary_chars={len(summary)}"
-    )
+    ).strip()
     log_api_raw("CONTEXT SUMMARY:")
     log_api_raw(summary)
     if summary:
