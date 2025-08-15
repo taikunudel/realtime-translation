@@ -172,6 +172,8 @@ def call_openai_chat_once(system_prompt: str, user_content: str, model: str, str
             log_api(
                 f"OPENAI chat.completions.create done | model={model} stream={stream} resp_chars={len(content_out)}"
             )
+            # Debug: Log the response content for debugging
+            log_api(f"DEBUG: API call successful, response length: {len(content_out)}")
         else:
             log_api_raw("RESPONSE ERROR:")
             log_api_raw(error_text)
@@ -265,8 +267,8 @@ def process_final_text(text):
     if text.strip():  # Only process non-empty text
         # Check if this is consecutive English text
         if last_output_type == "english":
-            # Append to the same line (color already active from previous English print)
-            print(" " + text, end="", flush=True)
+            # Append to the same line with cyan color maintained
+            print(f"{ANSI_CYAN} {text}", end="", flush=True)
         else:
             # Start a new line
             # Enable cyan color for English output
@@ -294,6 +296,7 @@ def process_final_text(text):
                 raise RuntimeError("OpenAI client not initialized")
 
             # Use the simple wrapper to call and log
+            log_api(f"DEBUG: About to call OpenAI for translation, last_output_type='{last_output_type}'")
             translation = call_openai_chat_once(
                 system_prompt=base_instruction,
                 user_content=text,
@@ -308,10 +311,12 @@ def process_final_text(text):
             if last_output_type == "chinese":
                 # Append to the same line
                 print(" " + translation_clean)
+                log_api(f"DEBUG: Consecutive Chinese - appended to same line")
             else:
                 # Start a new line
                 # Reset color before Chinese output and print without emoji
                 print(f"\n{ANSI_RESET}{translation_clean}")
+                log_api(f"DEBUG: New Chinese line - last_output_type was '{last_output_type}'")
             
             last_output_type = "chinese"
             
@@ -323,8 +328,10 @@ def process_final_text(text):
             log_api_raw(translation)
             if last_output_type == "chinese":
                 print(" " + translation_clean)
+                log_api(f"DEBUG: Error case - consecutive Chinese - appended to same line")
             else:
                 print(f"\n{ANSI_RESET}{translation_clean}")
+                log_api(f"DEBUG: Error case - new Chinese line - last_output_type was '{last_output_type}'")
             last_output_type = "chinese"
         
         # Store in history for saving later
