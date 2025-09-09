@@ -1,0 +1,26 @@
+# Core dependencies
+openai>=1.0.0
+RealtimeSTT>=0.3.104
+
+# Audio processing
+PyAudio==0.2.14
+faster-whisper==0.10.1
+webrtcvad-wheels==2.0.14
+soundfile==0.13.1
+
+# Wake word detection
+pvporcupine==1.9.5
+openwakeword>=0.4.0
+
+# Machine learning
+torch
+torchaudio
+scipy>=1.10.0,<1.11.0
+
+# Utilities
+halo==0.0.31
+websockets>=13.0,<14.0
+websocket-client==1.8.0
+
+# Python version requirement
+# Requires Python 3.8+
