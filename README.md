@@ -4,7 +4,7 @@ Real-time Speech-to-Text with Chinese Translation (Windows-compatible)
 
 ## Requirements
 
-- **Python 3.8** or higher
+- **Python 3.8.10**
 - OpenAI API key
 
 ## Installation
