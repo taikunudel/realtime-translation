@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 from datetime import datetime
+import argparse
 from RealtimeSTT import AudioToTextRecorder
 from openai import OpenAI
 
@@ -51,6 +52,12 @@ blink_running = True
 last_output_type = None  # Track if last output was english or chinese
 ANSI_CYAN = "\033[96m"
 ANSI_RESET = "\033[0m"
+english_line_open = False  # Track if we are appending to the current English line
+chinese_line_open = False  # Track if we are appending to the current Chinese line
+english_rec_durations = []  # Seconds per English recognition (finalized segment)
+translation_durations = []  # Seconds per translation request-response
+recognition_start_ts = 0.0  # Timestamp set just before waiting for next final English
+wait_nextline_seconds = float(os.getenv("WAIT_NEXTLINE", "2"))  # Wait before starting new English after Chinese
 
 # Context-aware translation configuration/state
 context_summary = ""
@@ -122,7 +129,7 @@ def log_api_raw(text: str):
     except Exception:
         pass
 
-def call_openai_chat_once(system_prompt: str, user_content: str, model: str, stream: bool = False) -> str:
+def call_openai_chat_once(system_prompt: str, user_content: str, model: str, stream: bool = False, record_metric: bool = False) -> str:
     """Call OpenAI chat.completions once, then log full request/response.
 
     Returns the full response content (aggregated if streaming).
@@ -132,6 +139,7 @@ def call_openai_chat_once(system_prompt: str, user_content: str, model: str, str
 
     content_out = ""
     error_text = None
+    t0 = time.time()
     try:
         if stream:
             response_stream = client.chat.completions.create(
@@ -180,6 +188,12 @@ def call_openai_chat_once(system_prompt: str, user_content: str, model: str, str
             log_api(
                 f"OPENAI chat.completions.create error | model={model} stream={stream} {error_text}"
             )
+        # Timing: only count translation calls, not context
+        if record_metric:
+            try:
+                translation_durations.append(max(0.0, time.time() - t0))
+            except Exception:
+                pass
 
     return content_out
 
@@ -257,21 +271,48 @@ def signal_handler(signum, frame):
             pass
     
     save_transcription_history()
+    # Print simple performance stats
+    try:
+        if english_rec_durations:
+            avg_en = sum(english_rec_durations) / max(1, len(english_rec_durations))
+        else:
+            avg_en = 0.0
+        if translation_durations:
+            avg_tr = sum(translation_durations) / max(1, len(translation_durations))
+        else:
+            avg_tr = 0.0
+        print(f"\n📈 Average English recognition time: {avg_en:.2f}s over {len(english_rec_durations)} segments")
+        print(f"📈 Average translation latency: {avg_tr:.2f}s over {len(translation_durations)} requests")
+    except Exception:
+        pass
     print("👋 Goodbye!")
     sys.exit(0)
 
 def process_final_text(text):
     """Process the final complete transcription after speech ends"""
-    global last_output_type
+    global last_output_type, english_line_open, chinese_line_open
     
     if text.strip():  # Only process non-empty text
+        # Recognition timing: measure time from when we began waiting for this final segment
+        try:
+            if recognition_start_ts > 0:
+                english_rec_durations.append(max(0.0, time.time() - recognition_start_ts))
+        except Exception:
+            pass
+
         # Print English text
-        if last_output_type == "english":
-            # Consecutive English - append to same line with space
+        # If Chinese line was open, close it first
+        if chinese_line_open:
+            time.sleep(wait_nextline_seconds)
+            print()
+            chinese_line_open = False
+        # Append to existing English line or start a new one
+        if english_line_open:
             print(f"{ANSI_CYAN} {text}", end="", flush=True)
         else:
-            # Start new English line
             print(f"{ANSI_CYAN}{text}", end="", flush=True)
+            english_line_open = True
+        last_output_type = "english"
         
         # Start translation process
         translation = ""
@@ -298,22 +339,26 @@ def process_final_text(text):
                 user_content=text,
                 model="gpt-5-nano-2025-08-07",
                 stream=True,
+                record_metric=True,
             )
             
             translation_clean = normalize_single_line(translation)
             log_api_raw("TRANSLATE CLEAN OUTPUT:")
             log_api_raw(translation_clean)
             
-            # Print Chinese translation
-            if last_output_type == "chinese":
-                # Consecutive Chinese translations - append to same line with space
-                print(f" {translation_clean}")
+            # Print Chinese following the rules
+            # If we had an English line open, break to the Chinese line
+            if english_line_open:
+                print()
+                english_line_open = False
+            # Append to existing Chinese line or start a new one
+            if chinese_line_open:
+                print(f" {translation_clean}", end="", flush=True)
                 log_api(f"DEBUG: Consecutive Chinese - appended to same line")
             else:
-                # First Chinese after English - start new line
-                print(f"\n{ANSI_RESET}{translation_clean}")
-                log_api(f"DEBUG: New Chinese line - last_output_type was '{last_output_type}'")
-            
+                print(f"{ANSI_RESET}{translation_clean}", end="", flush=True)
+                chinese_line_open = True
+                log_api(f"DEBUG: New Chinese line started")
             last_output_type = "chinese"
             
         except Exception as e:
@@ -322,12 +367,15 @@ def process_final_text(text):
             translation_clean = normalize_single_line(translation)
             log_api_raw("TRANSLATE ERROR OUTPUT:")
             log_api_raw(translation)
-            if last_output_type == "chinese":
-                print(f" {translation_clean}")
-                log_api(f"DEBUG: Error case - consecutive Chinese - appended to same line")
+            # Error case: follow same rules
+            if english_line_open:
+                print()
+                english_line_open = False
+            if chinese_line_open:
+                print(f" {translation_clean}", end="", flush=True)
             else:
-                print(f"\n{ANSI_RESET}{translation_clean}")
-                log_api(f"DEBUG: Error case - new Chinese line - last_output_type was '{last_output_type}'")
+                print(f"{ANSI_RESET}{translation_clean}", end="", flush=True)
+                chinese_line_open = True
             last_output_type = "chinese"
         
         # Store in history for saving later
@@ -412,9 +460,44 @@ def maybe_update_context():
         if os.getenv("CONTEXT_SHOW", "0") != "0":
             print(f"\n{ANSI_RESET}Context: {context_summary}")
 
+
+def get_available_en_recognizers():
+    """Return supported English-only recognizer model identifiers."""
+    # These are the common English-only Whisper models supported by faster-whisper
+    return [
+        "tiny.en",
+        "base.en",
+        "small.en",
+        "medium.en",
+    ]
+
+
+def parse_args():
+    """Parse CLI arguments for runtime configuration."""
+    parser = argparse.ArgumentParser(
+        description="Real-time Speech-to-Text with Chinese Translation (Windows-compatible)",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    en_choices = get_available_en_recognizers()
+    default_en = os.getenv("EN_RECOGNIZER", "tiny.en")
+    parser.add_argument(
+        "--en_recognizer",
+        choices=en_choices,
+        default=default_en if default_en in en_choices else "tiny.en",
+        help=f"English recognizer model. Choices: {', '.join(en_choices)}",
+    )
+    parser.add_argument(
+        "--wait_nextline",
+        type=float,
+        default=float(os.getenv("WAIT_NEXTLINE", "2")),
+        help="Seconds to wait before starting a new English line after a finished Chinese line",
+    )
+    return parser.parse_args()
+
 if __name__ == "__main__":
     # Set up signal handler for Ctrl+C
     signal.signal(signal.SIGINT, signal_handler)
+    args = parse_args()
     
     # Check if OpenAI API key is available
     if not api_key:
@@ -426,6 +509,21 @@ if __name__ == "__main__":
         print("Create a file named 'openai_config.txt' with your API key on the first line")
         print("\nGet your API key from: https://platform.openai.com/api-keys")
         exit(1)
+    
+    # Print GPU/CUDA information
+    try:
+        import torch
+        print("🔧 GPU/CUDA Information:")
+        print(f"   CUDA Available: {torch.cuda.is_available()}")
+        if torch.cuda.is_available():
+            print(f"   GPU Count: {torch.cuda.device_count()}")
+            print(f"   Current GPU: {torch.cuda.get_device_name(0)}")
+            print(f"   CUDA Version: {torch.version.cuda}")
+        else:
+            print("   Running on CPU")
+        print()
+    except ImportError:
+        print("🔧 PyTorch not available for GPU detection\n")
     
     # Create recordings folder
     create_recordings_folder()
@@ -445,7 +543,7 @@ if __name__ == "__main__":
     
     # Clean simple transcription - no live updates to avoid mess
     recorder = AudioToTextRecorder(
-        model="tiny.en",
+        model=args.en_recognizer,
         language="en",
         use_microphone=True,
         # realtime_batch_size=16,
@@ -461,6 +559,11 @@ if __name__ == "__main__":
     try:
         while True:
             # Process final complete transcription
+            # Mark start time before waiting for next finalized English
+            try:
+                globals()['recognition_start_ts'] = time.time()
+            except Exception:
+                pass
             recorder.text(process_final_text)
             
     except KeyboardInterrupt:
