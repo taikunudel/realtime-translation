@@ -265,22 +265,18 @@ def process_final_text(text):
     global last_output_type
     
     if text.strip():  # Only process non-empty text
-        # Check if this is consecutive English text
+        # Print English text
         if last_output_type == "english":
-            # Append to the same line with cyan color maintained
+            # Consecutive English - append to same line with space
             print(f"{ANSI_CYAN} {text}", end="", flush=True)
         else:
-            # Start a new line
-            # Enable cyan color for English output
+            # Start new English line
             print(f"{ANSI_CYAN}{text}", end="", flush=True)
-        
-        last_output_type = "english"
         
         # Start translation process
         translation = ""
         
         try:
-            # Build dynamic translator instruction with context, if available
             # Build dynamic translator instruction with context, if available
             base_instruction = (
                 "You are a translator. Translate the following text to Chinese (Simplified). "
@@ -307,14 +303,14 @@ def process_final_text(text):
             translation_clean = normalize_single_line(translation)
             log_api_raw("TRANSLATE CLEAN OUTPUT:")
             log_api_raw(translation_clean)
-            # Check if this is consecutive Chinese text
+            
+            # Print Chinese translation
             if last_output_type == "chinese":
-                # Append to the same line
-                print(" " + translation_clean)
+                # Consecutive Chinese translations - append to same line with space
+                print(f" {translation_clean}")
                 log_api(f"DEBUG: Consecutive Chinese - appended to same line")
             else:
-                # Start a new line
-                # Reset color before Chinese output and print without emoji
+                # First Chinese after English - start new line
                 print(f"\n{ANSI_RESET}{translation_clean}")
                 log_api(f"DEBUG: New Chinese line - last_output_type was '{last_output_type}'")
             
@@ -327,7 +323,7 @@ def process_final_text(text):
             log_api_raw("TRANSLATE ERROR OUTPUT:")
             log_api_raw(translation)
             if last_output_type == "chinese":
-                print(" " + translation_clean)
+                print(f" {translation_clean}")
                 log_api(f"DEBUG: Error case - consecutive Chinese - appended to same line")
             else:
                 print(f"\n{ANSI_RESET}{translation_clean}")
